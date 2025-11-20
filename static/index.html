@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Early Warning Fault Detection</title>
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;background:#f5f7fb;margin:0}
+    .wrap{max-width:760px;margin:40px auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 10px 30px rgba(0,0,0,.08)}
+    h2{margin:0 0 6px}
+    .muted{color:#666;margin:0 0 20px}
+    .card{border:1px solid #e7e9f1;border-radius:10px;padding:16px;margin:14px 0;background:#fafbff}
+    .row{display:flex;gap:14px;flex-wrap:wrap}
+    .row .card{flex:1 1 160px}
+    button,input[type=file]{margin-top:10px}
+    .ok{color:#0a8b3e;font-weight:700}
+    .warn{color:#c47a00;font-weight:700}
+    .fault{color:#b00020;font-weight:700}
+    pre{background:#0e1116;color:#b9cdf1;padding:12px;border-radius:8px;overflow:auto}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h2>Early Warning Fault Detection</h2>
+    <p class="muted">Upload a CSV (columns: <b>vibration, temperature, pressure</b>). The backend will run RandomForest (fault detection) and LSTM (early-warning) and show the result.</p>
+
+    <div class="card">
+      <form id="form">
+        <input type="file" id="file" accept=".csv" required />
+        <button type="submit">Predict</button>
+      </form>
+    </div>
+
+    <div class="row">
+      <div class="card">
+        <div>Accuracy</div><div id="acc"><b>—</b></div>
+      </div>
+      <div class="card">
+        <div>Precision</div><div id="prec"><b>—</b></div>
+      </div>
+      <div class="card">
+        <div>Recall</div><div id="rec"><b>—</b></div>
+      </div>
+      <div class="card">
+        <div>F1-Score</div><div id="f1"><b>—</b></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div><b>Status</b></div>
+      <div id="statusLine" class="muted">No prediction yet.</div>
+      <div class="row">
+        <div class="card">
+          <div>Samples</div><div id="samples"><b>—</b></div>
+        </div>
+        <div class="card">
+          <div>RF Faults</div><div id="rfFaults"><b>—</b></div>
+        </div>
+        <div class="card">
+          <div>LSTM Prob.</div><div id="lstmProb"><b>—</b></div>
+        </div>
+      </div>
+      <div><b>Raw JSON:</b></div>
+      <pre id="jsonBox">—</pre>
+    </div>
+  </div>
+
+  <script>
+    async function loadMetrics(){
+      const r = await fetch('/metrics');
+      const m = await r.json();
+      document.getElementById('acc').innerHTML  = `<b>${(m.accuracy*100).toFixed(1)}%</b>`;
+      document.getElementById('prec').innerHTML = `<b>${(m.precision*100).toFixed(1)}%</b>`;
+      document.getElementById('rec').innerHTML  = `<b>${(m.recall*100).toFixed(1)}%</b>`;
+      document.getElementById('f1').innerHTML   = `<b>${(m.f1_score*100).toFixed(1)}%</b>`;
+    }
+    loadMetrics();
+
+    document.getElementById('form').addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const f = document.getElementById('file').files[0];
+      if(!f){ alert('Select a CSV first'); return; }
+      const fd = new FormData(); fd.append('file', f);
+      const r = await fetch('/predict/', { method: 'POST', body: fd });
+      const j = await r.json();
+      document.getElementById('jsonBox').textContent = JSON.stringify(j, null, 2);
+      document.getElementById('samples').innerHTML = `<b>${j.samples ?? '—'}</b>`;
+      document.getElementById('rfFaults').innerHTML = `<b>${j.rf_predicted_faults ?? '—'}</b>`;
+      document.getElementById('lstmProb').innerHTML = `<b>${(j.lstm_fault_probability ?? 0).toFixed(3)}</b>`;
+      const msg = j.message || '—';
+      const cls = msg.includes('FAULT') ? 'fault' : (msg.includes('EARLY') ? 'warn' : 'ok');
+      document.getElementById('statusLine').innerHTML = `<span class="${cls}">${msg}</span>`;
+    });
+  </script>
+</body>
+</html>

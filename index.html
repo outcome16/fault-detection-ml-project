@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Early Warning Fault Detection</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body{font-family: Arial, Helvetica, sans-serif; background:#f6f7fb; color:#111; margin:0; padding:0;}
+    .wrap{max-width:920px;margin:28px auto;padding:22px;background:white;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,0.06);}
+    h1{margin:0 0 8px;font-size:26px}
+    p.lead{margin:6px 0 18px;color:#444}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .box{background:#fcfdff;border-radius:8px;padding:14px;border:1px solid #eef2f7;flex:1;min-width:200px}
+    .controls{margin:14px 0}
+    input[type=file]{padding:6px}
+    button{padding:8px 12px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;cursor:pointer}
+    button.primary{background:#111;color:#fff;border-color:#111}
+    pre.json{background:#0f1724;color:#dbeafe;padding:12px;border-radius:6px;overflow:auto;max-height:260px}
+    #expImg{display:none;max-width:100%;border:1px solid #ddd;margin-top:12px}
+    #expJson{display:none;background:#fff;padding:10px;border:1px solid #ddd;border-radius:6px;white-space:pre-wrap;max-height:300px;overflow:auto}
+    label.small{display:block;font-size:13px;color:#444;margin-bottom:6px}
+    .small-muted{font-size:13px;color:#666;margin-top:10px}
+    .metrics-grid{display:flex;gap:12px;flex-wrap:wrap}
+    .metric-card{flex:1;min-width:140px;background:#fff;padding:12px;border-radius:8px;border:1px solid #eee}
+    .muted{color:#666;font-size:13px}
+    .status-fault{color:#b91c1c;font-weight:700}
+    .status-normal{color:#065f46;font-weight:700}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Early Warning Fault Detection</h1>
+    <p class="lead">Upload a CSV (columns: <strong>vibration, temperature, pressure</strong>). Use the buttons to run the model and get SHAP / LIME explainability.</p>
+
+    <div class="controls">
+      <input id="file" type="file" accept=".csv" />
+      <button id="btnPredict" class="primary">Predict</button>
+      <span style="margin-left:12px">
+        <label class="small">sample index for explanations</label>
+        <input id="sampleIndex" type="number" value="0" style="width:70px;padding:5px" />
+      </span>
+    </div>
+
+    <div class="row" style="margin-bottom:14px">
+      <div class="box">
+        <label class="small">Model metrics (from backend)</label>
+        <div id="metricsDiv" class="metrics-grid">
+          <div class="metric-card"><div class="muted">Accuracy</div><div id="m_acc">—</div></div>
+          <div class="metric-card"><div class="muted">Precision</div><div id="m_prec">—</div></div>
+          <div class="metric-card"><div class="muted">Recall</div><div id="m_rec">—</div></div>
+          <div class="metric-card"><div class="muted">F1-Score</div><div id="m_f1">—</div></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <label class="small">Status</label>
+        <div id="statusDiv">—</div>
+        <div style="margin-top:10px" id="summarySmall" class="muted">After prediction you'll see samples / RF faults / LSTM prob here.</div>
+      </div>
+    </div>
+
+    <div style="margin-bottom:12px">
+      <button id="btnShap">Show SHAP (image)</button>
+      <button id="btnLime">Show LIME (JSON)</button>
+      <span class="small-muted">If SHAP returns an image it will appear below. LIME will show a JSON list of feature contributions.</span>
+    </div>
+
+    <div id="explainArea">
+      <img id="expImg" alt="Explanation image (SHAP proxy)" />
+      <pre id="expJson"></pre>
+    </div>
+
+    <h3 style="margin-top:18px">Raw JSON from prediction</h3>
+    <pre class="json" id="rawJson">No output yet</pre>
+    <div style="margin-top:10px;color:#666;font-size:13px">Tip: use a small CSV first (3–10 rows) while testing.</div>
+  </div>
+
+<script>
+async function uploadFile(path, file, extra = {}) {
+  const fd = new FormData();
+  fd.append("file", file);
+  for (const k in extra) fd.append(k, String(extra[k]));
+  const res = await fetch(path, { method: "POST", body: fd });
+  return res;
+}
+
+async function loadMetrics() {
+  try {
+    const mres = await fetch("/metrics");
+    if (!mres.ok) return;
+    const m = await mres.json();
+    document.getElementById("m_acc").textContent = ( (m.accuracy || 0) * 100 ).toFixed(1) + "%";
+    document.getElementById("m_prec").textContent = ( (m.precision || 0) * 100 ).toFixed(1) + "%";
+    document.getElementById("m_rec").textContent = ( (m.recall || 0) * 100 ).toFixed(1) + "%";
+    document.getElementById("m_f1").textContent = ( (m.f1_score || 0) * 100 ).toFixed(1) + "%";
+  } catch(e) { console.log("metrics load error", e); }
+}
+
+// initial metrics load
+loadMetrics();
+
+document.getElementById("btnPredict").onclick = async () => {
+  const f = document.getElementById("file").files[0];
+  if (!f) { alert("Choose a CSV file first"); return; }
+  const res = await uploadFile("/predict/", f);
+  const text = await res.text();
+  try {
+    const j = JSON.parse(text);
+    document.getElementById("rawJson").textContent = JSON.stringify(j, null, 2);
+
+    // update metrics (call backend)
+    await loadMetrics();
+
+    // status and summary fields
+    const statusDiv = document.getElementById("statusDiv");
+    if (j.message) {
+      if (j.message.toLowerCase().includes("fault")) {
+        statusDiv.innerHTML = '<span class="status-fault">' + j.message + '</span>';
+      } else if (j.message.toLowerCase().includes("normal")) {
+        statusDiv.innerHTML = '<span class="status-normal">' + j.message + '</span>';
+      } else {
+        statusDiv.textContent = j.message;
+      }
+    } else {
+      statusDiv.textContent = "No status returned";
+    }
+
+    // small summary
+    const s = document.getElementById("summarySmall");
+    s.innerHTML = `Samples: ${j.samples || "-"} &nbsp; | &nbsp; RF Faults: ${j.rf_predicted_faults || 0} &nbsp; | &nbsp; LSTM Prob: ${(j.lstm_fault_probability||0).toFixed(3)}`;
+
+  } catch (err) {
+    document.getElementById("rawJson").textContent = text;
+    alert("Prediction returned non-JSON or failed. Check server logs.");
+  }
+};
+
+document.getElementById("btnShap").onclick = async () => {
+  const f = document.getElementById("file").files[0];
+  if (!f) { alert("Select CSV first"); return; }
+  const idx = parseInt(document.getElementById("sampleIndex").value || 0);
+  const res = await uploadFile("/explain/shap/sample", f, { sample_index: idx });
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("image")) {
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const img = document.getElementById("expImg");
+    img.src = url;
+    img.style.display = "block";
+    document.getElementById("expJson").style.display = "none";
+  } else {
+    const txt = await res.text();
+    alert("SHAP endpoint returned: " + txt);
+  }
+};
+
+document.getElementById("btnLime").onclick = async () => {
+  const f = document.getElementById("file").files[0];
+  if (!f) { alert("Select CSV first"); return; }
+  const idx = parseInt(document.getElementById("sampleIndex").value || 0);
+  const res = await uploadFile("/explain/lime/sample", f, { sample_index: idx });
+  try {
+    const j = await res.json();
+    const area = document.getElementById("expJson");
+    area.textContent = JSON.stringify(j.lime_list || j, null, 2);
+    area.style.display = "block";
+    document.getElementById("expImg").style.display = "none";
+  } catch (err) {
+    const txt = await res.text();
+    alert("LIME endpoint returned text: " + txt);
+  }
+};
+</script>
+</body>
+</html>
